@@ -7,13 +7,105 @@
  *   - files/ - encrypted file blobs
  *   - viewer.html - self-contained decryption viewer
  */
+import { requireOptionalNativeModule } from "expo";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
-import { VaultFile, Note, Folder } from "../types";
-import { encryptBlob, toUrlBase64 } from "./sharingCrypto";
+import { VaultFile, Note } from "../types";
+import { encryptBlob } from "./sharingCrypto";
 import { pickShareCode, pickShareWords, deriveShareKey } from "./shareCode";
-import { base64ToBytes, bytesToBase64 } from "../scan/base64";
+import { bytesToBase64 } from "../scan/base64";
+import { loadKey } from "../security/keystore";
 import { uid } from "../utils";
+import {
+  buildLocalServerItems,
+  LocalShareSource,
+} from "./localSharePlan";
+
+export {
+  RELAY_MAX_RAW_BYTES,
+  shouldUseLocalNetworkShare,
+  formatLocalShareCode,
+  buildLocalServerItems,
+  type LocalShareSource,
+  type LocalServerItemInput,
+} from "./localSharePlan";
+
+type NativeLocalShareServer = {
+  isSupported(): boolean;
+  getLocalIpAddress(): string | null;
+  startServer(
+    itemsJson: string,
+    masterKeyBase64: string | null,
+    code: string,
+    ttlSec: number
+  ): Promise<{
+    url: string;
+    baseUrl: string;
+    ip: string;
+    port: number;
+    token: string;
+    expiresAt: number;
+  }>;
+  stopServer(): boolean;
+  isRunning(): boolean;
+};
+
+const nativeServer = requireOptionalNativeModule<NativeLocalShareServer>("LocalShareServer");
+
+export type LocalNetworkShareSession = {
+  url: string;
+  baseUrl: string;
+  ip: string;
+  port: number;
+  token: string;
+  expiresAt: number;
+  code: string;
+  itemCount: number;
+};
+
+export function isLocalNetworkShareSupported(): boolean {
+  return nativeServer?.isSupported() ?? false;
+}
+
+export function getLocalNetworkIp(): string | null {
+  try {
+    return nativeServer?.getLocalIpAddress() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function startLocalNetworkShare(
+  sources: LocalShareSource[],
+  ttlSec = 300
+): Promise<LocalNetworkShareSession> {
+  if (!nativeServer?.isSupported()) {
+    throw new Error("Local network server is only available in the installed Android app build.");
+  }
+  const items = buildLocalServerItems(sources);
+  if (items.length === 0) {
+    throw new Error("Pick at least one file or note to share.");
+  }
+
+  const code = pickShareCode(getCryptoRandomBytes(4));
+  const key = await loadKey(false);
+  const keyB64 = key ? bytesToBase64(key) : null;
+
+  const session = await nativeServer.startServer(JSON.stringify(items), keyB64, code, ttlSec);
+  return {
+    ...session,
+    code,
+    itemCount: items.length,
+  };
+}
+
+export function stopLocalNetworkShare(): void {
+  try {
+    nativeServer?.stopServer();
+  } catch {
+    // ignore cleanup errors
+  }
+}
 
 // Using react-native-zip-archive for creating ZIP
 const ZipArchive = require("react-native-zip-archive");
