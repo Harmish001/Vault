@@ -10,6 +10,7 @@ import {
   View,
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
+import { useKeepAwake } from "expo-keep-awake";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Feather from "@expo/vector-icons/Feather";
 import QRCode from "react-native-qrcode-svg";
@@ -18,15 +19,22 @@ import { RootStackParamList } from "../navigation";
 import { colors, fonts, radius } from "../theme";
 import { ScreenHeader } from "../components/ui";
 import { stopShareSession } from "../sharing/sharing";
+import { stopLocalNetworkShare, formatLocalShareCode } from "../sharing/localShare";
 import { RELAY_BASE_URL } from "../sharing/sharingRelay";
 
 const RELAY_HOST = RELAY_BASE_URL.replace(/^https?:\/\//, "");
+
+function KeepAwakeWhileActive() {
+  useKeepAwake();
+  return null;
+}
 
 export default function ShareQRScreen({
   navigation,
   route,
 }: NativeStackScreenProps<RootStackParamList, "ShareQR">) {
-  const { url, expiresAt, token, itemCount, code, words } = route.params;
+  const { url, expiresAt, token, itemCount, code, words, mode = "relay", shortUrl } = route.params;
+  const isLocal = mode === "local";
   const insets = useSafeAreaInsets();
 
   const [secondsLeft, setSecondsLeft] = useState(
@@ -49,6 +57,14 @@ export default function ShareQRScreen({
     return () => clearInterval(intervalRef.current!);
   }, [expiresAt]);
 
+  // Stop local HTTP server automatically when leaving ShareQRScreen
+  useEffect(() => {
+    if (!isLocal) return;
+    return () => {
+      stopLocalNetworkShare();
+    };
+  }, [isLocal]);
+
   // Blur QR when app goes background (shoulder-surfing protection)
   useEffect(() => {
     const sub = AppState.addEventListener("change", (state) => {
@@ -66,7 +82,11 @@ export default function ShareQRScreen({
         onPress: async () => {
           clearInterval(intervalRef.current!);
           setStopped(true);
-          await stopShareSession(token);
+          if (isLocal) {
+            stopLocalNetworkShare();
+          } else {
+            await stopShareSession(token);
+          }
           navigation.goBack();
         },
       },
@@ -80,11 +100,25 @@ export default function ShareQRScreen({
 
   const expired = stopped || secondsLeft === 0;
 
+  useEffect(() => {
+    if (isLocal && expired) {
+      stopLocalNetworkShare();
+    }
+  }, [isLocal, expired]);
+
+  const localBaseHost = shortUrl ?? url;
+  const formattedCode = formatLocalShareCode(code);
+
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      {isLocal && !expired ? <KeepAwakeWhileActive /> : null}
       <ScreenHeader
-        title="Scan to Access"
-        subtitle={`${itemCount} item${itemCount !== 1 ? "s" : ""} · encrypted`}
+        title={isLocal ? "Local PC Link" : "Scan to Access"}
+        subtitle={
+          isLocal
+            ? `${itemCount} item${itemCount !== 1 ? "s" : ""} · same Wi-Fi / network`
+            : `${itemCount} item${itemCount !== 1 ? "s" : ""} · encrypted`
+        }
         onBack={() => navigation.goBack()}
       />
 
@@ -126,41 +160,67 @@ export default function ShareQRScreen({
             </View>
           )}
 
+          {/* Local URL display */}
+          {isLocal && !expired && !blurred && (
+            <View style={styles.localUrlBox}>
+              <Text style={styles.localUrlLabel}>Open this link on your PC (same Wi-Fi):</Text>
+              <Text style={styles.localUrlText} selectable>
+                {url}
+              </Text>
+            </View>
+          )}
+
           {/* Quick copy link button */}
           {!expired && !blurred && (
             <Pressable
               onPress={async () => {
                 await Clipboard.setStringAsync(url);
-                ToastAndroid.show("Secure share link copied to clipboard", ToastAndroid.SHORT);
+                ToastAndroid.show(
+                  isLocal ? "Local PC link copied to clipboard" : "Secure share link copied to clipboard",
+                  ToastAndroid.SHORT
+                );
               }}
               style={({ pressed }) => [styles.copyBtn, pressed && { opacity: 0.75 }]}
             >
               <Feather name="copy" size={14} color={colors.primary} />
-              <Text style={styles.copyBtnText}>Copy Link</Text>
+              <Text style={styles.copyBtnText}>{isLocal ? "Copy Local Link" : "Copy Link"}</Text>
             </Pressable>
           )}
 
           {/* Typed alternative for PCs without a camera */}
           {!expired && !blurred && (
             <View style={styles.codeBox}>
-              <Text style={styles.codeHint}>No camera? Open {RELAY_HOST} and type:</Text>
+              <Text style={styles.codeHint}>
+                {isLocal
+                  ? `Or open ${localBaseHost} on your PC and enter:`
+                  : `No camera? Open ${RELAY_HOST} and type:`}
+              </Text>
               <Text style={styles.codeText} selectable>
-                {code.slice(0, 3)} {code.slice(3)}
+                {formattedCode}
               </Text>
-              <Text style={styles.wordsText} selectable>
-                {words.join("  ")}
-              </Text>
+              {!isLocal && words.length > 0 && (
+                <Text style={styles.wordsText} selectable>
+                  {words.join("  ")}
+                </Text>
+              )}
             </View>
           )}
         </View>
 
         {/* Instructions */}
         <View style={styles.steps}>
-          {[
-            { icon: "camera", text: "Scan this QR code with any device that has a camera" },
-            { icon: "monitor", text: `No camera on your PC? Open ${RELAY_HOST} and type the code and words` },
-            { icon: "unlock", text: "Files decrypt instantly in the browser — nothing stored" },
-          ].map((step, i) => (
+          {(isLocal
+            ? [
+                { icon: "wifi", text: "Make sure your phone and PC are on the same Wi-Fi network or mobile hotspot" },
+                { icon: "monitor", text: `Scan the QR code, or open ${localBaseHost} on your PC and enter ${formattedCode}` },
+                { icon: "download", text: "Keep this screen open until your PC finishes downloading" },
+              ]
+            : [
+                { icon: "camera", text: "Scan this QR code with any device that has a camera" },
+                { icon: "monitor", text: `No camera on your PC? Open ${RELAY_HOST} and type the code and words` },
+                { icon: "unlock", text: "Files decrypt instantly in the browser — nothing stored" },
+              ]
+          ).map((step, i) => (
             <View key={i} style={styles.step}>
               <View style={styles.stepIcon}>
                 <Feather name={step.icon as any} size={18} color={colors.primary} />
@@ -174,7 +234,9 @@ export default function ShareQRScreen({
         <View style={styles.secBadge}>
           <Feather name="shield" size={14} color={colors.accent} />
           <Text style={styles.secText}>
-            End-to-end encrypted · key never leaves this device · single-use link
+            {isLocal
+              ? "Direct same-network transfer · no size limit · link stops when you close this screen"
+              : "End-to-end encrypted · key never leaves this device · single-use link"}
           </Text>
         </View>
       </ScrollView>
@@ -284,6 +346,28 @@ const styles = StyleSheet.create({
     fontFamily: fonts.medium,
     fontSize: 13,
     color: colors.primary,
+  },
+  localUrlBox: {
+    width: "100%",
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.line,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 4,
+    alignItems: "center",
+  },
+  localUrlLabel: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.muted,
+  },
+  localUrlText: {
+    fontFamily: fonts.semibold,
+    fontSize: 13,
+    color: colors.primaryDark,
+    textAlign: "center",
   },
   codeBox: {
     width: "100%",

@@ -30,6 +30,10 @@ import {
   createLocalSharePackage,
   shareLocalPackage,
   LocalShareItem,
+  isLocalNetworkShareSupported,
+  startLocalNetworkShare,
+  shouldUseLocalNetworkShare,
+  LocalShareSource,
 } from "../sharing/localShare";
 
 const TTL_OPTIONS = [
@@ -38,14 +42,12 @@ const TTL_OPTIONS = [
   { label: "1 hour", sec: 3600 },
 ];
 
-const RELAY_MAX_RAW_BYTES = 3.5 * 1024 * 1024; // 3.5 MB uncompressed raw limit before base64 blowup
-
 export default function SmartShareScreen({
   navigation,
   route,
 }: NativeStackScreenProps<RootStackParamList, "SmartShare">) {
   const vault = useVault();
-  const { files, folders, notes, getDecryptedUri } = vault;
+  const { files, folders, notes, getDecryptedUri, fileUri } = vault;
   const insets = useSafeAreaInsets();
 
   const preselected = route.params?.preselectedFileIds;
@@ -98,7 +100,7 @@ export default function SmartShareScreen({
     return bytes;
   }, [files, selectedFiles, publicNotes, selectedNotes]);
 
-  const isOversized = selectedTotalBytes > RELAY_MAX_RAW_BYTES;
+  const isOversized = shouldUseLocalNetworkShare(selectedTotalBytes);
 
   const toggleSelectAll = useCallback(() => {
     if (tab === "files") {
@@ -255,6 +257,71 @@ export default function SmartShareScreen({
     }
   }
 
+  async function handleLocalNetworkShare() {
+    const chosenFiles = files.filter((f) => selectedFiles.has(f.id));
+    const chosenNotes = publicNotes.filter((n) => selectedNotes.has(n.id));
+    if (chosenFiles.length === 0 && chosenNotes.length === 0) {
+      Alert.alert("Nothing selected", "Pick at least one file or note to share.");
+      return;
+    }
+
+    if (!isLocalNetworkShareSupported()) {
+      Alert.alert(
+        "Local Wi-Fi Server Unavailable",
+        "Same-network HTTP link sharing requires the installed Android app build. You can share an encrypted ZIP package, compress files for QR, or use Quick Share.",
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "📦 Encrypted ZIP", onPress: handleLocalPCShare },
+          { text: "⚡ Compress & QR", onPress: handleSmartCompressAndShare },
+          { text: "📲 Quick Share", onPress: handleDirectShare },
+        ]
+      );
+      return;
+    }
+
+    setLoading(true);
+    setProgressMsg("Starting local network link...");
+    try {
+      const sources: LocalShareSource[] = [
+        ...chosenFiles.map((file): LocalShareSource => ({
+          kind: "file",
+          file,
+          path: fileUri(file),
+        })),
+        ...chosenNotes.map((note): LocalShareSource => ({
+          kind: "note",
+          note,
+        })),
+      ];
+      const session = await startLocalNetworkShare(sources, ttlSec);
+      navigation.replace("ShareQR", {
+        url: session.url,
+        shortUrl: session.baseUrl,
+        expiresAt: session.expiresAt,
+        token: session.token,
+        itemCount: session.itemCount,
+        code: session.code,
+        words: [],
+        mode: "local",
+      });
+    } catch (e) {
+      Alert.alert(
+        "Couldn't start local link",
+        e instanceof Error
+          ? e.message
+          : "Connect your phone and PC to the same Wi-Fi network or hotspot and try again.",
+        [
+          { text: "OK", style: "cancel" },
+          { text: "⚡ Compress & QR", onPress: handleSmartCompressAndShare },
+          { text: "📲 Quick Share", onPress: handleDirectShare },
+        ]
+      );
+    } finally {
+      setLoading(false);
+      setProgressMsg("");
+    }
+  }
+
   async function handleShare() {
     if (totalSelected === 0) {
       Alert.alert("Nothing selected", "Pick at least one file or note to share.");
@@ -262,16 +329,7 @@ export default function SmartShareScreen({
     }
 
     if (isOversized) {
-      Alert.alert(
-        "Files Exceed Web QR Limit",
-        `Selected files total ${formatBytes(selectedTotalBytes)}, exceeding the 4 MB web relay limit.\n\nChoose an option:`,
-        [
-          { text: "Cancel", style: "cancel" },
-          { text: "💻 Direct to PC (no limit)", onPress: handleLocalPCShare },
-          { text: "📲 Quick Share", onPress: handleDirectShare },
-          { text: "⚡ Compress & QR", onPress: handleSmartCompressAndShare },
-        ]
-      );
+      await handleLocalNetworkShare();
       return;
     }
 
@@ -298,22 +356,28 @@ export default function SmartShareScreen({
         itemCount: items.length,
         code: session.code,
         words: session.words,
+        mode: "relay",
       });
     } catch (e) {
       if (e instanceof PayloadTooLargeError) {
         Alert.alert(
           "Files Too Large for Web Relay",
-          `${e.message}\n\nWould you like to Smart Compress them to ~2 MB for instant QR sharing, or send original files via Quick Share?`,
+          `${e.message}\n\nCreate a local same-network Wi-Fi link for your PC (no size limit), Smart Compress for web QR, or send via Quick Share.`,
           [
             { text: "Cancel", style: "cancel" },
-            { text: "📲 Direct Share", onPress: handleDirectShare },
+            { text: "📶 Local PC Link", onPress: handleLocalNetworkShare },
             { text: "⚡ Smart Compress", onPress: handleSmartCompressAndShare },
+            { text: "📲 Quick Share", onPress: handleDirectShare },
           ]
         );
       } else {
         Alert.alert(
-          "Couldn't create share link",
-          e instanceof Error ? e.message : "Please check your connection and try again."
+          "Couldn't create web share link",
+          `${e instanceof Error ? e.message : "Please check your connection and try again."}\n\nIf your PC is on the same Wi-Fi, you can create a local link instead.`,
+          [
+            { text: "OK", style: "cancel" },
+            { text: "📶 Local PC Link", onPress: handleLocalNetworkShare },
+          ]
         );
       }
     } finally {
@@ -454,17 +518,17 @@ export default function SmartShareScreen({
 
       {/* Footer: Oversize warning + TTL + Share buttons */}
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
-        {/* If files exceed 3.5MB, display Smart-Compress / Direct-Share assistant */}
+        {/* If files exceed relay threshold, show Local Wi-Fi Link info + optional compress/direct share */}
         {isOversized && (
           <View style={styles.oversizeCard}>
             <View style={styles.oversizeHeader}>
-              <Feather name="zap" size={16} color="#D97706" />
+              <Feather name="wifi" size={16} color="#D97706" />
               <Text style={styles.oversizeTitle}>
-                Large Transfer: {formatBytes(selectedTotalBytes)} (Max 4 MB for Web QR)
+                Large Transfer: {formatBytes(selectedTotalBytes)} · Local Wi-Fi Link
               </Text>
             </View>
             <Text style={styles.oversizeSub}>
-              Web QR relay supports up to 4 MB. Smart Compress to ~2 MB for instant QR, or send original full-size files directly via Quick Share / Wi-Fi Direct.
+              Files over 4 MB are shared directly over your local Wi-Fi or hotspot via a temporary PC link (no size limit).
             </Text>
             <View style={styles.oversizeBtns}>
               <Pressable
@@ -477,7 +541,7 @@ export default function SmartShareScreen({
                 ]}
               >
                 <Feather name="minimize-2" size={14} color="#B45309" />
-                <Text style={styles.compressBtnText}>⚡ Smart Compress & QR</Text>
+                <Text style={styles.compressBtnText}>⚡ Compress & QR</Text>
               </Pressable>
               <Pressable
                 onPress={handleDirectShare}
@@ -489,7 +553,7 @@ export default function SmartShareScreen({
                 ]}
               >
                 <Feather name="share" size={14} color={colors.primary} />
-                <Text style={styles.directBtnText}>📲 Direct Quick Share</Text>
+                <Text style={styles.directBtnText}>📲 Quick Share</Text>
               </Pressable>
             </View>
           </View>
@@ -544,11 +608,13 @@ export default function SmartShareScreen({
             <ActivityIndicator color={colors.onPrimary} />
           ) : (
             <>
-              <Feather name="maximize" size={18} color={colors.onPrimary} />
+              <Feather name={isOversized ? "wifi" : "maximize"} size={18} color={colors.onPrimary} />
               <Text style={styles.shareBtnText}>
                 {totalSelected === 0
                   ? "Select items to share"
-                  : `Generate QR · ${totalSelected} item${totalSelected !== 1 ? "s" : ""} (${formatBytes(selectedTotalBytes)})`}
+                  : isOversized
+                    ? `Create Local PC Link · ${totalSelected} item${totalSelected !== 1 ? "s" : ""} (${formatBytes(selectedTotalBytes)})`
+                    : `Generate QR · ${totalSelected} item${totalSelected !== 1 ? "s" : ""} (${formatBytes(selectedTotalBytes)})`}
               </Text>
             </>
           )}

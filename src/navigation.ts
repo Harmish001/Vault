@@ -40,6 +40,8 @@ export type RootStackParamList = {
     itemCount: number;
     code: string;
     words: string[];
+    mode?: "relay" | "local";
+    shortUrl?: string;
   };
 };
 
