@@ -29,18 +29,18 @@ export default function HomeScreen({
 
   useEffect(() => {
     if (prevTabRef.current !== activeTab) {
-      fadeAnim.setValue(0.2);
-      slideAnim.setValue(8);
+      fadeAnim.setValue(0.85);
+      slideAnim.setValue(6);
       Animated.parallel([
         Animated.timing(fadeAnim, {
           toValue: 1,
-          duration: 200,
+          duration: 140,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
         Animated.timing(slideAnim, {
           toValue: 0,
-          duration: 200,
+          duration: 140,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
@@ -49,12 +49,14 @@ export default function HomeScreen({
     }
   }, [activeTab, fadeAnim, slideAnim]);
 
-  // Sync tab if route params change externally
+  // Consume route.params.tab once when navigated externally (e.g. after saving a reminder)
+  // so subsequent bottom-navbar switches don't snap back to that tab.
   useEffect(() => {
-    if (route.params?.tab && route.params.tab !== activeTab) {
-      setActiveTab(route.params.tab);
-    }
-  }, [route.params?.tab, activeTab]);
+    const nextTab = route.params?.tab;
+    if (!nextTab) return;
+    setActiveTab(nextTab);
+    navigation.setParams({ tab: undefined });
+  }, [route.params?.tab, navigation]);
 
   // Show family setup popup once on launch for new and existing users
   useEffect(() => {

@@ -33,7 +33,7 @@ const MONTHS = [
 export default function CalendarView({ reminders, files, onPressReminder, onPressFile }: Props) {
   const [viewDate, setViewDate] = useState(() => new Date());
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const now = new Date();
+  const now = useMemo(() => new Date(), []);
 
   // Build events map
   const { events, eventsByDate } = useMemo(() => {
