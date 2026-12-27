@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, AppState, Linking, Share, Text, ToastAndroid, View } from "react-native";
+import { ActivityIndicator, Alert, AppState, Image, Linking, Share, Text, ToastAndroid, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import * as Clipboard from "expo-clipboard";
 import * as DocumentPicker from "expo-document-picker";
@@ -317,7 +317,14 @@ function Shell({ fontsReady }: { fontsReady: boolean }) {
     }
   }, [appLink, appReady, navReady, locked, relockDue, vaultError, files, folders, notes, openFile, shareFile]);
 
-  if (!appReady) return <View style={{ flex: 1, backgroundColor: colors.primaryDark }} />;
+  if (!appReady) {
+    return (
+      <View style={{ flex: 1, backgroundColor: colors.bg, alignItems: "center", justifyContent: "center", gap: 16 }}>
+        <Image source={require("./assets/logo-mark.png")} style={{ width: 72, height: 72, borderRadius: 18 }} />
+        <ActivityIndicator size="small" color={colors.primary} />
+      </View>
+    );
+  }
   if (vaultError) return <VaultProblem message={vaultError} />;
 
   return (

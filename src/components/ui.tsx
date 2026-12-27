@@ -145,6 +145,21 @@ export function EmptyState(props: { title: string; body: string; action?: React.
   );
 }
 
+/** Crisp centered loading indicator for operations that take time (opening, sharing, exporting). */
+export function LoadingOverlay(props: { visible: boolean; message?: string }) {
+  if (!props.visible) return null;
+  return (
+    <Modal visible transparent animationType="fade" statusBarTranslucent navigationBarTranslucent>
+      <View style={styles.loadingBackdrop}>
+        <View style={styles.loadingCard}>
+          <ActivityIndicator size="large" color={colors.primary} />
+          <Text style={styles.loadingText}>{props.message || "Please wait…"}</Text>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 export function SheetModal(props: {
   visible: boolean;
   onClose: () => void;
@@ -319,6 +334,33 @@ export const styles = StyleSheet.create({
   emptyTitle: { fontFamily: fonts.heading, fontSize: 20, color: colors.ink, textAlign: "center" },
   emptyBody: { fontFamily: fonts.body, fontSize: 15, lineHeight: 22, color: colors.muted, textAlign: "center", marginBottom: 12 },
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: colors.backdrop },
+  loadingBackdrop: {
+    flex: 1,
+    backgroundColor: colors.backdrop,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 32,
+  },
+  loadingCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    paddingVertical: 24,
+    paddingHorizontal: 28,
+    alignItems: "center",
+    gap: 14,
+    minWidth: 190,
+    elevation: 8,
+    shadowColor: colors.shadow,
+    shadowOpacity: 0.2,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  loadingText: {
+    fontFamily: fonts.medium,
+    fontSize: 15,
+    color: colors.ink,
+    textAlign: "center",
+  },
   sheet: {
     position: "absolute",
     left: 0,
