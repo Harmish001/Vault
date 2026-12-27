@@ -407,173 +407,134 @@ function PlainTextViewer({ content }: { content: string }) {
 
 // ─── PDF Viewer ──────────────────────────────────────────────────────────────
 
-const PDF_HTML = `<!DOCTYPE html>
+// Lazy-load the bundled offline pdf.js so startup stays fast and PDFs open instantly offline.
+let cachedPdfViewerShell: string | null = null;
+function getPdfViewerHtml(pdfUri: string): string {
+  if (!cachedPdfViewerShell) {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { PDFJS_B64, PDF_WORKER_B64 } = require("../reader/assets/pdfBundle") as {
+      PDFJS_B64: string;
+      PDF_WORKER_B64: string;
+    };
+    cachedPdfViewerShell = `<!DOCTYPE html>
 <html>
 <head>
 <meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1"/>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
-html,body{background:#1a1a1a;width:100%;min-height:100%;overflow-x:hidden}
-#st{color:#bbb;padding:48px 20px;font-family:sans-serif;font-size:14px;text-align:center}
-.pw{background:#fff;margin:6px 0;box-shadow:0 2px 6px rgba(0,0,0,0.4)}
-canvas{display:block}
+html,body{background:${colors.bg};width:100%;min-height:100%;overflow-x:hidden}
+#pg{padding:6px 0}
+.pw{background:#fff;margin:0 auto 8px;box-shadow:0 1px 4px rgba(0,0,0,0.12)}
+canvas{display:block;margin:0 auto}
 </style>
+<script>
+try{
+  (0,eval)(atob("${PDFJS_B64}"));
+  var wb=atob("${PDF_WORKER_B64}"),wa=new Uint8Array(wb.length);
+  for(var i=0;i<wb.length;i++)wa[i]=wb.charCodeAt(i);
+  pdfjsLib.GlobalWorkerOptions.workerSrc=URL.createObjectURL(new Blob([wa],{type:"application/javascript"}));
+}catch(e){}
+</script>
 </head>
 <body>
-<div id="st">Loading PDF viewer\u2026</div>
 <div id="pg"></div>
-<script
-  src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"
-  onerror="document.getElementById('st').textContent='Could not load PDF engine. Tap below to open with system viewer.';try{window.ReactNativeWebView.postMessage(JSON.stringify({type:'no_internet'}))}catch(e){}"
-></script>
 <script>
-function pm(o){
-  try {
-    if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
-      window.ReactNativeWebView.postMessage(JSON.stringify(o));
-      return true;
+(function(){
+  function pm(o){try{window.ReactNativeWebView&&window.ReactNativeWebView.postMessage(JSON.stringify(o));}catch(e){}}
+  function renderPdf(pdf){
+    pm({type:"loaded",pages:pdf.numPages});
+    var dpr=Math.min(window.devicePixelRatio||1,2.5);
+    var host=document.getElementById("pg");
+    function rp(n){
+      if(n>pdf.numPages)return;
+      pdf.getPage(n).then(function(page){
+        var nat=page.getViewport({scale:1});
+        var cssW=document.documentElement.clientWidth||window.innerWidth;
+        var vp=page.getViewport({scale:cssW/nat.width});
+        var wrap=document.createElement("div");
+        wrap.className="pw";
+        var c=document.createElement("canvas");
+        c.width=Math.floor(vp.width*dpr);
+        c.height=Math.floor(vp.height*dpr);
+        c.style.width=Math.floor(vp.width)+"px";
+        c.style.height=Math.floor(vp.height)+"px";
+        wrap.appendChild(c);
+        host.appendChild(wrap);
+        var ctx=c.getContext("2d",{alpha:false});
+        page.render({canvasContext:ctx,viewport:vp,transform:dpr===1?null:[dpr,0,0,dpr,0,0]}).promise.then(function(){
+          rp(n+1);
+        }).catch(function(e){pm({type:"error",message:(e&&e.message)||"render_error"});});
+      }).catch(function(e){pm({type:"error",message:(e&&e.message)||"page_error"});});
     }
-  } catch(e) {}
-  return false;
-}
-function notifyReady(){
-  if (pm({type:'ready'})) return;
-  setTimeout(notifyReady, 60);
-}
-if(typeof pdfjsLib!=='undefined'){
-  pdfjsLib.GlobalWorkerOptions.workerSrc=
-    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-  notifyReady();
-  function onMsg(e){
-    var d = e.data;
-    if (d === '__ping__') {
-      pm({type:'ready'});
-      return;
-    }
-    if (typeof d === 'string' && d.length > 20) {
-      render(d);
-    }
+    rp(1);
   }
-  document.addEventListener('message', onMsg);
-  window.addEventListener('message', onMsg);
-  function render(b64){
-    var st=document.getElementById('st');
-    st.textContent='Rendering PDF\u2026';
-    try {
-      var raw=atob(b64),buf=new Uint8Array(raw.length);
-      for(var i=0;i<raw.length;i++)buf[i]=raw.charCodeAt(i);
-      pdfjsLib.getDocument({data:buf}).promise.then(function(pdf){
-        st.style.display='none';
-        pm({type:'loaded',pages:pdf.numPages});
-        var dpr=Math.min(window.devicePixelRatio||1,3);
-        function rp(n){
-          if(n>pdf.numPages)return;
-          pdf.getPage(n).then(function(page){
-            var nat=page.getViewport({scale:1});
-            var cssW=document.documentElement.clientWidth||window.innerWidth;
-            var vp=page.getViewport({scale:cssW/nat.width});
-            var wrap=document.createElement('div');
-            wrap.className='pw';
-            var c=document.createElement('canvas');
-            c.width=Math.floor(vp.width*dpr);
-            c.height=Math.floor(vp.height*dpr);
-            c.style.width=Math.floor(vp.width)+'px';
-            c.style.height=Math.floor(vp.height)+'px';
-            wrap.appendChild(c);
-            document.getElementById('pg').appendChild(wrap);
-            var ctx=c.getContext('2d',{alpha:false});
-            page.render({canvasContext:ctx,viewport:vp,transform:dpr===1?null:[dpr,0,0,dpr,0,0]}).promise.then(function(){
-              rp(n+1);
-            });
-          });
-        }
-        rp(1);
-      }).catch(function(err){
-        st.textContent='Could not render PDF.';
-        pm({type:'error',message:err.message||'unknown'});
-      });
-    } catch(err) {
-      st.textContent='Error parsing PDF data.';
-      pm({type:'error',message:err.message||'parse_error'});
+  function onErr(e){pm({type:"error",message:(e&&e.message)||"unknown"});}
+  if(typeof pdfjsLib==="undefined"){onErr({message:"pdfjs_missing"});return;}
+  var src=__PDF_URI__;
+  var xhr=new XMLHttpRequest();
+  xhr.open("GET",src,true);
+  xhr.responseType="arraybuffer";
+  xhr.onload=function(){
+    if((xhr.status===200||xhr.status===0)&&xhr.response){
+      pdfjsLib.getDocument({data:new Uint8Array(xhr.response)}).promise.then(renderPdf).catch(onErr);
+    }else{
+      pdfjsLib.getDocument({url:src,disableAutoFetch:false,disableStream:false}).promise.then(renderPdf).catch(onErr);
     }
-  }
-}
+  };
+  xhr.onerror=function(){
+    pdfjsLib.getDocument({url:src,disableAutoFetch:false,disableStream:false}).promise.then(renderPdf).catch(onErr);
+  };
+  xhr.send();
+})();
 </script>
 </body>
 </html>`;
+  }
+  return cachedPdfViewerShell.replace("__PDF_URI__", JSON.stringify(pdfUri));
+}
 
 function PdfViewer({ uri, onFallback }: { uri: string; onFallback: () => void }) {
-  const webviewRef = useRef<any>(null);
-  const [b64, setB64] = useState<string | null>(null);
-  const [fileError, setFileError] = useState(false);
-  const [webReady, setWebReady] = useState(false);
-  const [pdfStatus, setPdfStatus] = useState<"idle" | "rendering" | "done" | "error" | "no_internet" | "slow">("idle");
+  const [pdfStatus, setPdfStatus] = useState<"loading" | "done" | "error" | "slow">("loading");
+  const html = React.useMemo(() => getPdfViewerHtml(uri), [uri]);
 
-  useEffect(() => {
-    FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 })
-      .then(setB64)
-      .catch(() => setFileError(true));
-  }, [uri]);
-
-  // If loading takes more than 7 seconds, give user an explicit one-tap escape hatch
+  // If rendering takes more than 6 seconds, offer a one-tap external viewer escape hatch.
   useEffect(() => {
     const timer = setTimeout(() => {
-      setPdfStatus((prev) => (prev === "idle" || prev === "rendering" ? "slow" : prev));
-    }, 7000);
+      setPdfStatus((prev) => (prev === "loading" ? "slow" : prev));
+    }, 6000);
     return () => clearTimeout(timer);
-  }, []);
-
-  useEffect(() => {
-    if (webReady && b64 && webviewRef.current) {
-      try {
-        webviewRef.current.postMessage(b64);
-        setPdfStatus("rendering");
-      } catch {}
-    }
-  }, [webReady, b64]);
+  }, [uri]);
 
   const onMessage = useCallback((event: { nativeEvent: { data: string } }) => {
     try {
       const msg = JSON.parse(event.nativeEvent.data);
-      if (msg.type === "ready") setWebReady(true);
-      else if (msg.type === "loaded") setPdfStatus("done");
-      else if (msg.type === "no_internet") setPdfStatus("no_internet");
+      if (msg.type === "loaded") setPdfStatus("done");
       else if (msg.type === "error") setPdfStatus("error");
     } catch {}
   }, []);
 
-  if (fileError) return <CentreMessage icon="alert-circle" text="Could not load this PDF." />;
-
-  const showSpinner = !webReady && pdfStatus !== "error" && pdfStatus !== "no_internet";
-  const showError = pdfStatus === "error" || pdfStatus === "no_internet";
+  const showSpinner = pdfStatus === "loading" || pdfStatus === "slow";
+  const showError = pdfStatus === "error";
 
   return (
-    <View style={{ flex: 1, backgroundColor: "#1a1a1a" }}>
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <RNWebView
-        ref={webviewRef}
-        source={{ html: PDF_HTML }}
+        source={{ html, baseUrl: uri.substring(0, uri.lastIndexOf("/") + 1) }}
         onMessage={onMessage}
-        onLoadEnd={() => {
-          // Send ping to webview to notify it's loaded
-          if (webviewRef.current) {
-            try {
-              webviewRef.current.postMessage("__ping__");
-            } catch {}
-          }
-        }}
-        originWhitelist={["*", "https://*"]}
+        originWhitelist={["*", "file://*"]}
         javaScriptEnabled
         domStorageEnabled
         allowFileAccess
+        allowFileAccessFromFileURLs
+        allowUniversalAccessFromFileURLs
         scalesPageToFit={false}
-        style={{ flex: 1 }}
+        style={{ flex: 1, backgroundColor: colors.bg }}
       />
 
-      {/* Spinner overlay while pdf.js is fetching and initializing */}
       {showSpinner && (
         <View style={[StyleSheet.absoluteFill, pdfOverlay.bg]}>
           <ActivityIndicator size="large" color={colors.primary} />
-          <Text style={pdfOverlay.label}>Loading PDF viewer…</Text>
+          <Text style={pdfOverlay.label}>Opening PDF…</Text>
           {pdfStatus === "slow" && (
             <Pressable
               onPress={onFallback}
@@ -587,15 +548,10 @@ function PdfViewer({ uri, onFallback }: { uri: string; onFallback: () => void })
         </View>
       )}
 
-      {/* Error or offline overlay */}
       {showError && (
         <View style={[StyleSheet.absoluteFill, pdfOverlay.bg]}>
-          <Feather name="alert-circle" size={40} color="#888" />
-          <Text style={pdfOverlay.errorText}>
-            {pdfStatus === "no_internet"
-              ? "First-time PDF viewer requires internet connection."
-              : "Could not render this PDF internally."}
-          </Text>
+          <Feather name="alert-circle" size={40} color={colors.muted} />
+          <Text style={pdfOverlay.errorText}>Could not render this PDF internally.</Text>
           <Pressable
             onPress={onFallback}
             style={pdfOverlay.btn}
@@ -616,6 +572,7 @@ function LoadingSpinner() {
   return (
     <View style={shared.centre}>
       <ActivityIndicator size="large" color={colors.primary} />
+      <Text style={shared.centreText}>Opening file…</Text>
     </View>
   );
 }
@@ -917,21 +874,21 @@ const csvStyles = StyleSheet.create({
 
 const pdfOverlay = StyleSheet.create({
   bg: {
-    backgroundColor: "#1a1a1a",
+    backgroundColor: colors.bg,
     alignItems: "center",
     justifyContent: "center",
     gap: 14,
     padding: 32,
   },
   label: {
-    fontFamily: fonts.body,
-    fontSize: 13,
-    color: "#888",
+    fontFamily: fonts.medium,
+    fontSize: 14,
+    color: colors.muted,
   },
   errorText: {
     fontFamily: fonts.body,
     fontSize: 14,
-    color: "#aaa",
+    color: colors.muted,
     textAlign: "center",
     lineHeight: 22,
   },

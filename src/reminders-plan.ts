@@ -34,7 +34,7 @@ export function planReminders(
     if (isNaN(exp.getTime())) continue;
     for (const offset of uniq) {
       const fireAt = new Date(exp.getFullYear(), exp.getMonth(), exp.getDate() - offset, REMINDER_HOUR, 0, 0);
-      if (fireAt.getTime() > now.getTime() + 60_000) {
+      if (fireAt.getTime() > now.getTime() + 10_000) {
         out.push({ fileId: e.id, folderId: e.folderId, name: e.name, folderLabel: e.folderLabel, offset, fireAt });
       }
     }
@@ -129,10 +129,10 @@ export function planCustomReminders(reminders: Reminder[], now: Date = new Date(
     for (const occ of occurrenceDates(r, now, count)) {
       for (const offset of offsets) {
         const fireAt = atTime(parseISODate(occ), r.time, offset);
-        if (fireAt.getTime() > now.getTime() + 60_000) out.push({ reminder: r, occurrence: occ, offset, fireAt, snoozed: false });
+        if (fireAt.getTime() > now.getTime() + 10_000) out.push({ reminder: r, occurrence: occ, offset, fireAt, snoozed: false });
       }
     }
-    if (r.snoozeUntil && r.snoozeUntil > now.getTime() + 60_000) {
+    if (r.snoozeUntil && r.snoozeUntil > now.getTime() + 10_000) {
       out.push({ reminder: r, occurrence: nextDue(r, now) ?? r.dueOn, offset: 0, fireAt: new Date(r.snoozeUntil), snoozed: true });
     }
   }

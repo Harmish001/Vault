@@ -2,7 +2,7 @@ import * as Notifications from "expo-notifications";
 import { PlannedCustom, PlannedReminder, ReminderEntry, planCustomReminders, planReminders } from "./reminders-plan";
 import { Reminder, Settings } from "./types";
 
-const CHANNEL = "expiry";
+const CHANNEL = "reminders-alert-v2";
 const CATEGORY = "reminder";
 const MAX_SCHEDULED = 100;
 
@@ -12,8 +12,8 @@ export function configureNotifications() {
     handleNotification: async () => ({
       shouldShowBanner: true,
       shouldShowList: true,
-      shouldPlaySound: false,
-      shouldSetBadge: false,
+      shouldPlaySound: true,
+      shouldSetBadge: true,
     }),
   });
 }
@@ -30,7 +30,11 @@ async function ensureCategory() {
 async function ensureChannel() {
   await Notifications.setNotificationChannelAsync(CHANNEL, {
     name: "Reminders and document expiry",
-    importance: Notifications.AndroidImportance.HIGH,
+    importance: Notifications.AndroidImportance.MAX,
+    sound: "default",
+    enableVibrate: true,
+    vibrationPattern: [0, 250, 250, 250],
+    showBadge: true,
     // PRIVATE: on the lock screen Android can hide the text until the phone is unlocked
     lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
   });
@@ -56,6 +60,8 @@ function content(r: PlannedReminder, showNames: boolean) {
   return {
     title: showNames ? `${r.name} expires ${when(r.offset)}` : `A document expires ${when(r.offset)}`,
     body: showNames ? r.folderLabel : "Open DocVault to see which one.",
+    sound: "default" as const,
+    priority: Notifications.AndroidNotificationPriority.MAX,
     data: { fileId: r.fileId, folderId: r.folderId },
   };
 }
@@ -68,6 +74,8 @@ function customContent(r: PlannedCustom, showNames: boolean) {
   return {
     title: showNames ? rem.title : "A reminder is due",
     body: showNames ? [money, when, note && note.length > 70 ? note.slice(0, 67) + "…" : note].filter(Boolean).join(" · ") : "Open DocVault to see details.",
+    sound: "default" as const,
+    priority: Notifications.AndroidNotificationPriority.MAX,
     data: { reminderId: rem.id, occurrence: r.occurrence },
     categoryIdentifier: CATEGORY,
   };

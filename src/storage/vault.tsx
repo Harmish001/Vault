@@ -39,6 +39,7 @@ const safeName = (name: string) => name.replace(/[\\/:*?"<>|]/g, "_");
 import { SCANNER_TMP, SCAN_OUT } from "../scan/paths";
 import { folderColors } from "../theme";
 import { saveAutoBackup } from "../autoBackup";
+import { LoadingOverlay } from "../components/ui";
 
 const DOC = FileSystem.documentDirectory ?? "";
 const CACHE = FileSystem.cacheDirectory ?? "";
@@ -360,10 +361,22 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const latest = useRef<VaultIndex>(EMPTY);
   const keyRef = useRef<Uint8Array | null>(null);
   const errorRef = useRef<string | null>(null);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const decryptedCacheRef = useRef<Map<string, string>>(new Map());
+  const ephemeralReadyRef = useRef(false);
+
+  const withLoader = useCallback(async <T,>(label: string, fn: () => Promise<T>): Promise<T> => {
+    setBusyLabel(label);
+    try {
+      return await fn();
+    } finally {
+      setBusyLabel(null);
+    }
+  }, []);
 
   const apply = (l: Loaded) => {
     keyRef.current = l.key;
@@ -856,6 +869,9 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     mutate(async (cur) => {
       const doomed = new Set(ids);
       const gone = cur.files.filter((f) => doomed.has(f.id));
+      for (const f of gone) {
+        decryptedCacheRef.current.delete(`${f.id}:${f.storedAs}`);
+      }
       await Promise.all(gone.map((f) => FileSystem.deleteAsync(FILES_DIR + f.storedAs, { idempotent: true })));
       return {
         next: {
@@ -881,15 +897,30 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   const getDecryptedUri = useCallback(async (f: VaultFile): Promise<string> => {
     const key = keyRef.current;
     if (!key) throw new Error("Vault is locked");
-    await FileSystem.makeDirectoryAsync(EPHEMERAL_DIR, { intermediates: true });
-    const ephemeralPath = EPHEMERAL_DIR + safeName(f.name);
-    return await ensureDecryptedCopy(key, FILES_DIR + f.storedAs, ephemeralPath);
+    const cacheKey = `${f.id}:${f.storedAs}`;
+    const cached = decryptedCacheRef.current.get(cacheKey);
+    if (cached && (await exists(cached))) {
+      return cached;
+    }
+    const dir = `${EPHEMERAL_DIR}${f.id}/`;
+    if (!ephemeralReadyRef.current) {
+      await FileSystem.makeDirectoryAsync(EPHEMERAL_DIR, { intermediates: true });
+      ephemeralReadyRef.current = true;
+    }
+    await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+    const ephemeralPath = dir + safeName(f.name);
+    const out = await ensureDecryptedCopy(key, FILES_DIR + f.storedAs, ephemeralPath);
+    decryptedCacheRef.current.set(cacheKey, out);
+    return out;
   }, []);
 
   const openVaultFile: Ctx["openFile"] = async (f) => {
     try {
-      const decUri = await getDecryptedUri(f);
-      if (!(await openFile(decUri, f.mime))) return;
+      const opened = await withLoader("Opening file…", async () => {
+        const decUri = await getDecryptedUri(f);
+        return await openFile(decUri, f.mime);
+      });
+      if (!opened) return;
       await mutate(async (cur) => ({
         next: { ...cur, files: cur.files.map((x) => (x.id === f.id ? { ...x, openedAt: Date.now() } : x)) },
         result: undefined,
@@ -908,6 +939,8 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       const dest = FILES_DIR + target.storedAs;
       const norm = normalizeUri(newFileUri);
       const actualSize = await storeEncryptedFile(key, norm, dest, randomNonce());
+      decryptedCacheRef.current.delete(`${target.id}:${target.storedAs}`);
+      await FileSystem.deleteAsync(`${EPHEMERAL_DIR}${target.id}/`, { idempotent: true });
       return {
         next: {
           ...cur,
@@ -939,40 +972,44 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   const fileUri = useCallback((f: VaultFile) => FILES_DIR + f.storedAs, []);
 
   const shareFile: Ctx["shareFile"] = async (f) => {
-    // Share under the real file name instead of the internal id.
-    await FileSystem.makeDirectoryAsync(SHARE_DIR, { intermediates: true });
-    const tmp = SHARE_DIR + safeName(f.name);
-    await FileSystem.deleteAsync(tmp, { idempotent: true });
-    const decUri = await getDecryptedUri(f);
-    await FileSystem.copyAsync({ from: decUri, to: tmp });
-    await Sharing.shareAsync(tmp, { mimeType: f.mime, dialogTitle: f.name });
+    // Share directly from the cached decrypted file (which already keeps the real filename)
+    // instead of copying the whole file a second time.
+    const uri = await withLoader("Preparing file to share…", () => getDecryptedUri(f));
+    await Sharing.shareAsync(uri, { mimeType: f.mime, dialogTitle: f.name });
   };
 
   const shareFiles: Ctx["shareFiles"] = async (list) => {
     if (!list.length) return;
     if (list.length === 1) return shareFile(list[0]);
 
-    const dir = SHARE_DIR + "multi/";
-    await FileSystem.deleteAsync(dir, { idempotent: true });
-    await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+    const { contentUris, mime, handledFallback } = await withLoader(
+      `Preparing ${list.length} files to share…`,
+      async () => {
+        const dir = SHARE_DIR + "multi/";
+        await FileSystem.deleteAsync(dir, { idempotent: true });
+        await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
 
-    const taken: string[] = [];
-    const contentUris: string[] = [];
-    for (const f of list) {
-      const name = uniqueName(taken, safeName(f.name));
-      taken.push(name);
-      const dest = dir + name;
-      const decUri = await getDecryptedUri(f);
-      await FileSystem.copyAsync({ from: decUri, to: dest });
-      contentUris.push(await FileSystem.getContentUriAsync(dest));
-    }
+        const taken: string[] = [];
+        const uris: string[] = [];
+        for (const f of list) {
+          const name = uniqueName(taken, safeName(f.name));
+          taken.push(name);
+          const dest = dir + name;
+          const decUri = await getDecryptedUri(f);
+          await FileSystem.copyAsync({ from: decUri, to: dest });
+          uris.push(await FileSystem.getContentUriAsync(dest));
+        }
 
-    const handled = await shareMultipleNative(
-      contentUris,
-      commonShareMime(list),
-      `Share ${list.length} files`
+        const mime = commonShareMime(list);
+        const handled = await shareMultipleNative(
+          uris,
+          mime,
+          `Share ${list.length} files`
+        );
+        return { contentUris: uris, mime, handledFallback: !handled };
+      }
     );
-    if (!handled) {
+    if (handledFallback && contentUris.length) {
       await shareFilesZip(list);
     }
   };
@@ -994,23 +1031,26 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
   const shareFilesZip: Ctx["shareFilesZip"] = async (list) => {
     if (!zipReady()) throw new Error(BACKUPS_UNAVAILABLE);
-    const dir = SHARE_DIR + "documents/";
-    const out = SHARE_DIR + `DocVault-documents-${new Date().toISOString().slice(0, 10)}.zip`;
-    await FileSystem.deleteAsync(dir, { idempotent: true });
-    await FileSystem.deleteAsync(out, { idempotent: true });
-    await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
-    const taken: string[] = [];
-    for (const f of list) {
-      const name = uniqueName(taken, safeName(f.name));
-      taken.push(name);
-      const decUri = await getDecryptedUri(f);
-      await FileSystem.copyAsync({ from: decUri, to: dir + name });
-    }
-    try {
-      await zip(stripFileScheme(dir).replace(/\/$/, ""), stripFileScheme(out));
-    } finally {
+    const out = await withLoader(`Creating zip for ${list.length} files…`, async () => {
+      const dir = SHARE_DIR + "documents/";
+      const zipOut = SHARE_DIR + `DocVault-documents-${new Date().toISOString().slice(0, 10)}.zip`;
       await FileSystem.deleteAsync(dir, { idempotent: true });
-    }
+      await FileSystem.deleteAsync(zipOut, { idempotent: true });
+      await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+      const taken: string[] = [];
+      for (const f of list) {
+        const name = uniqueName(taken, safeName(f.name));
+        taken.push(name);
+        const decUri = await getDecryptedUri(f);
+        await FileSystem.copyAsync({ from: decUri, to: dir + name });
+      }
+      try {
+        await zip(stripFileScheme(dir).replace(/\/$/, ""), stripFileScheme(zipOut));
+      } finally {
+        await FileSystem.deleteAsync(dir, { idempotent: true });
+      }
+      return zipOut;
+    });
     await Sharing.shareAsync(out, { mimeType: "application/zip", dialogTitle: `Share ${list.length} documents` });
   };
 
@@ -1216,6 +1256,8 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     // "can't read data" case) loadVault creates one because there is no encrypted data left.
     await FileSystem.deleteAsync(INDEX_ENC, { idempotent: true });
     await FileSystem.deleteAsync(INDEX_ENC_TMP, { idempotent: true });
+    decryptedCacheRef.current.clear();
+    ephemeralReadyRef.current = false;
     apply(await loadVault());
   };
 
@@ -1288,7 +1330,12 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     importBookFile,
   };
 
-  return <VaultContext.Provider value={value}>{children}</VaultContext.Provider>;
+  return (
+    <VaultContext.Provider value={value}>
+      {children}
+      <LoadingOverlay visible={Boolean(busyLabel)} message={busyLabel ?? undefined} />
+    </VaultContext.Provider>
+  );
 }
 
 export function useVault() {

@@ -152,7 +152,7 @@ export function LockProvider({ children }: { children: React.ReactNode }) {
   return (
     <LockContext.Provider value={{ locked, noDeviceLock, runExternal, relockDue, bypassLock }}>
       {children}
-      {locked ? (
+      {ready && settings.lockEnabled && locked ? (
         <View style={styles.overlay} pointerEvents="auto">
           <Image source={require("../../assets/logo-mark.png")} style={styles.logo} />
           <Text style={styles.title}>DocVault</Text>
